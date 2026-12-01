@@ -55,6 +55,8 @@ li:has(.q)>span:first-child::before{content:"";border-color:#ffb020}
 li>span+span{font-size:13px}
 .q{color:#ffb020}.s{color:#4cd964}
 #setup{padding:20px;text-align:center;color:#ffb020;background:rgba(0,0,0,.6);border-radius:12px}
+#start:disabled{background:#555d69;color:#dce2ea;cursor:not-allowed;opacity:.8}
+#scanner-pause{color:#e7edf7;margin:8px 0}
 </style></head><body>
 <div id="brand"><span class="logo-wrap"><img src="logo.png" alt="Checkpoint"></span></div>
 <header><div id="site">Patrol Scanner</div><div id="status"></div></header>
@@ -65,7 +67,7 @@ li>span+span{font-size:13px}
 <div id="cam"><video id="v" playsinline muted></video><div id="frame"></div>
 <div id="ph"><svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg></div>
 <div id="msg"><b>Ready to scan</b>Position the checkpoint QR code inside the camera frame.</div></div>
-<button id="start">Start scanning</button>
+<button id="start">Start scanning</button><p id="scanner-pause" role="status" hidden>Contact Support</p>
 <div class="card"><div class="label">Patrol records</div><ul id="log"></ul></div>
 <button class="sec" id="send">Send pending records</button>
 </div>
@@ -10319,8 +10321,47 @@ async function flushS(){
 function flush(){flushT();flushS()}
 let actx;function beep(f,d){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();const o=actx.createOscillator();o.frequency.value=f;o.connect(actx.destination);o.start();setTimeout(()=>o.stop(),d)}catch(e){}}
 function show(t,c){const m=$('msg');m.textContent=t;m.className=c||''}
+const scannerPauseApplies=['checkpointtestsite','checkpointtestersite'].includes(String(cfg.site).toLowerCase().replace(/[^a-z0-9]/g,''));
+const scannerPauseKey='checkpoint-test-site-scanner-pause';
+const scannerPauseUrl='https://script.google.com/macros/s/AKfycbwazow6AgTPxqzPMb6fFPaODhjJ2BulqFYb302OQywjDPkRx_XKgZt3ddIivKnfFXWT/exec';
+let scannerPaused=scannerPauseApplies&&store.get(scannerPauseKey,false)===true;
+let scannerStatusRequest=null;
+function applyScannerPause(){
+  if(!scannerPauseApplies)return;
+  if(scannerPaused&&stream)stop();
+  $('start').disabled=scannerPaused;
+  const message=$('scanner-pause');
+  message.hidden=!scannerPaused;
+  if(scannerPaused)show('');
+}
+async function refreshScannerPause(){
+  if(!scannerPauseApplies||!navigator.onLine)return;
+  if(scannerStatusRequest)return scannerStatusRequest;
+  scannerStatusRequest=(async()=>{
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),8000);
+    try {
+      const url=new URL(scannerPauseUrl);
+      url.searchParams.set('action','testScannerStatus');
+      url.searchParams.set('site','checkpoint-test-site');
+      const response=await fetch(url,{cache:'no-store',signal:controller.signal});
+      if(!response.ok)return;
+      const status=await response.json();
+      if(!status||status.site!=='checkpoint-test-site'||typeof status.paused!=='boolean')return;
+      scannerPaused=status.paused;
+      store.set(scannerPauseKey,scannerPaused);
+      applyScannerPause();
+    } catch(error) {
+      // Keep the last confirmed status when the status request fails.
+    } finally {
+      clearTimeout(timeout);
+    }
+  })();
+  try { await scannerStatusRequest; } finally { scannerStatusRequest=null; }
+}
 let last={};
 function onCode(raw){
+  if(scannerPaused)return;
   const tag=raw.trim().toUpperCase(),now=Date.now();lastAct=now;
   if(last[tag]&&now-last[tag]<8000)return;last[tag]=now;
   if(!cfg.pts[tag]){beep(200,400);navigator.vibrate&&navigator.vibrate([100,80,100]);show('Not a point for this site','bad');return}
@@ -10337,11 +10378,14 @@ function onCode(raw){
 let stream=null,timer=null,wl=null,lastAct=0;const IDLE=180000;
 function keepAwake(){try{navigator.wakeLock&&navigator.wakeLock.request('screen').then(l=>{wl=l}).catch(()=>{})}catch(e){}}
 async function start(){
-  if(stream)return;
-  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
-    const v=$('v');v.srcObject=stream;await v.play();lastAct=Date.now();
+  if(stream||scannerPaused)return;
+  try{
+    const camera=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
+    if(scannerPaused){camera.getTracks().forEach(track=>track.stop());return;}
+    stream=camera;
+    const v=$('v');v.srcObject=stream;await v.play();if(scannerPaused)return;lastAct=Date.now();
     $('start').textContent='Stop scanning';$('start').className='sec';keepAwake();loop();
-  }catch(e){stream=null;show('Camera not available. Allow camera access.','bad')}
+  }catch(e){if(scannerPaused)return;stream=null;show('Camera not available. Allow camera access.','bad')}
 }
 function stop(note){
   if(timer){clearInterval(timer);timer=null}
@@ -10359,7 +10403,14 @@ function loop(){
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){flush();if(stream){const t=stream.getTracks()[0];if(!t||t.readyState!=='live'){stop();start()}else keepAwake()}}});
 $('start').onclick=()=>{stream?stop('Scanner stopped'):start()};$('send').onclick=flush;
-window.addEventListener('online',flush);window.addEventListener('offline',render);
+window.addEventListener('online',()=>{refreshScannerPause();flush();});
+window.addEventListener('offline',render);
+if(scannerPauseApplies){
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshScannerPause();});
+  setInterval(()=>{if(!document.hidden)refreshScannerPause();},15000);
+  applyScannerPause();
+  refreshScannerPause();
+}
 setInterval(flush,30000);render();flush();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 })();

@@ -1,5 +1,5 @@
 // Shared production worker: retain index.html support and keep test caches separate.
-const CACHE='patrol-v6';
+const CACHE='patrol-v7';
 const REQUIRED=['index-v2.html'];
 const OPTIONAL=['./','index.html','manifest.json','wallpaper.jpg','logo.png'];
 self.addEventListener('install',event=>{
