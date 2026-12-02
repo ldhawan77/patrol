@@ -56,7 +56,7 @@ li>span+span{font-size:13px}
 .q{color:#ffb020}.s{color:#4cd964}
 #setup{padding:20px;text-align:center;color:#ffb020;background:rgba(0,0,0,.6);border-radius:12px}
 #start:disabled{background:#555d69;color:#dce2ea;cursor:not-allowed;opacity:.8}
-#scanner-pause{color:#e7edf7;margin:8px 0}
+#scanner-pause{color:#fff2d4;background:#382610;border:1px solid #e9b45c;border-radius:8px;padding:10px 12px;margin:8px 0;font-size:1.05rem;font-weight:700}
 </style></head><body>
 <div id="brand"><span class="logo-wrap"><img src="logo.png" alt="Checkpoint"></span></div>
 <header><div id="site">Patrol Scanner</div><div id="status"></div></header>
@@ -10321,8 +10321,14 @@ async function flushS(){
 function flush(){flushT();flushS()}
 let actx;function beep(f,d){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();const o=actx.createOscillator();o.frequency.value=f;o.connect(actx.destination);o.start();setTimeout(()=>o.stop(),d)}catch(e){}}
 function show(t,c){const m=$('msg');m.textContent=t;m.className=c||''}
-const scannerPauseApplies=['checkpointtestsite','checkpointtestersite'].includes(String(cfg.site).toLowerCase().replace(/[^a-z0-9]/g,''));
-const scannerPauseKey='checkpoint-test-site-scanner-pause';
+const scannerSiteName=String(cfg.site).toLowerCase().replace(/[^a-z0-9]/g,'');
+const scannerPauseSite={
+  checkpointtestsite:'checkpoint-test-site',
+  checkpointtestersite:'checkpoint-test-site',
+  naturalhill2:'natural-hill-2'
+}[scannerSiteName];
+const scannerPauseApplies=typeof scannerPauseSite==='string';
+const scannerPauseKey=scannerPauseSite+'-scanner-pause';
 const scannerPauseUrl='https://script.google.com/macros/s/AKfycbwazow6AgTPxqzPMb6fFPaODhjJ2BulqFYb302OQywjDPkRx_XKgZt3ddIivKnfFXWT/exec';
 let scannerPaused=scannerPauseApplies&&store.get(scannerPauseKey,false)===true;
 let scannerStatusRequest=null;
@@ -10343,11 +10349,11 @@ async function refreshScannerPause(){
     try {
       const url=new URL(scannerPauseUrl);
       url.searchParams.set('action','testScannerStatus');
-      url.searchParams.set('site','checkpoint-test-site');
+      url.searchParams.set('site',scannerPauseSite);
       const response=await fetch(url,{cache:'no-store',signal:controller.signal});
       if(!response.ok)return;
       const status=await response.json();
-      if(!status||status.site!=='checkpoint-test-site'||typeof status.paused!=='boolean')return;
+      if(!status||status.site!==scannerPauseSite||typeof status.paused!=='boolean')return;
       scannerPaused=status.paused;
       store.set(scannerPauseKey,scannerPaused);
       applyScannerPause();
