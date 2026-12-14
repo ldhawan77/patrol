@@ -10179,27 +10179,32 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
 (function(){
 const $=id=>document.getElementById(id), p=n=>String(n).padStart(2,'0'), sleep=ms=>new Promise(r=>setTimeout(r,ms));
 /* Keep existing production settings and records; test storage remains separate. */
-const store={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){return false}}};
+const storagePrefix='checkpoint-qr-guided:';
+const store={get(k,d){try{const v=localStorage.getItem(storagePrefix+k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(storagePrefix+k,JSON.stringify(v));return true}catch(e){return false}}};
 /* A pending record always retains its original full routing configuration. */
-function identity(c){return {site:c.site,phone:c.phone,pts:c.pts,token:c.token,chat:c.chat,sheet:c.sheet||'',secret:c.secret||''}}
+function identity(c){return {site:c.site,phone:c.phone,pts:c.pts,token:c.token,chat:c.chat,sheet:c.sheet||'',secret:c.secret||'',timezone:c.timezone}}
 function validateConfig(c){
   const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
   const text=v=>typeof v==='string'&&v.trim().length>0;
   const fail=()=>{throw Error('Invalid or incomplete setup link')};
   if(!object(c)||!text(c.site)||!text(c.phone))fail();
+  if(c.timezone!==undefined&&!['Africa/Accra','Asia/Bangkok'].includes(c.timezone))fail();
   if(!object(c.pts)||!Object.keys(c.pts).length)fail();
   for(const [tag,label] of Object.entries(c.pts)){
     if(!text(tag)||tag!==tag.trim().toUpperCase()||!text(label)||
        ['__proto__','constructor','prototype'].includes(tag.toLowerCase()))fail();
   }
-  if(typeof c.token!=='string'||!/^\d+:[A-Za-z0-9_-]+$/.test(c.token))fail();
-  if(!((typeof c.chat==='string'&&/^(?:-?\d+|@[A-Za-z0-9_]+)$/.test(c.chat))||
-       (typeof c.chat==='number'&&Number.isSafeInteger(c.chat)&&c.chat!==0)))fail();
-  if(String(c.chat)==='0')fail();
+  const hasTelegram=(c.token!==undefined&&c.token!=='')||(c.chat!==undefined&&c.chat!=='');
+  if(hasTelegram){
+    if(typeof c.token!=='string'||!/^\d+:[A-Za-z0-9_-]+$/.test(c.token))fail();
+    if(!((typeof c.chat==='string'&&/^(?:-?\d+|@[A-Za-z0-9_]+)$/.test(c.chat))||
+         (typeof c.chat==='number'&&Number.isSafeInteger(c.chat)&&c.chat!==0)))fail();
+    if(String(c.chat)==='0')fail();
+  }
   if(c.sheet!==undefined&&typeof c.sheet!=='string')fail();
   if(c.secret!==undefined&&typeof c.secret!=='string')fail();
   const hasSheet=text(c.sheet),hasSecret=text(c.secret);
-  if(hasSheet!==hasSecret)fail();
+  if(hasSheet!==hasSecret||(!hasSheet&&!hasTelegram))fail();
   if(hasSheet){
     let url;try{url=new URL(c.sheet)}catch(e){fail()}
     if(url.protocol!=='https:'||url.hostname!=='script.google.com'||
@@ -10225,7 +10230,13 @@ if(location.hash.indexOf('#cfg=')===0){
   history.replaceState(null,'',location.pathname+location.search);
 }
 const cfg=store.get('cfg',null);let q=store.get('q',[]);
-const ts=d=>d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds());
+const ts=d=>{
+ if(cfg?.timezone){
+  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:cfg.timezone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(d).map(part=>[part.type,part.value]));
+  return parts.year+'-'+parts.month+'-'+parts.day+' '+parts.hour+':'+parts.minute+':'+parts.second;
+ }
+ return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds());
+};
 /* Stable per-scan ID, created before local save; survives offline retries and restarts. */
 function newScanId(){
   if(crypto.randomUUID)return crypto.randomUUID();
@@ -10239,9 +10250,10 @@ $('app').hidden=false;$('site').textContent=cfg.site;if(configWarning){$('msg').
 /* Two destinations per scan: Telegram (e.sent) and the sheet (e.sh). A phone with an old link has no sheet settings and stays Telegram-only. */
 const useSheet=!!(cfg.sheet&&cfg.secret);
 const recordCfg=e=>e.origin||cfg;
+const recordUsesTelegram=e=>!!(recordCfg(e).token&&recordCfg(e).chat);
 const recordUsesSheet=e=>!!(recordCfg(e).sheet&&recordCfg(e).secret);
 const HB=15*60*1000;
-const allDone=e=>e.sent&&(!recordUsesSheet(e)||e.sh===true);
+const allDone=e=>(!recordUsesTelegram(e)||e.sent)&&(!recordUsesSheet(e)||e.sh===true);
 /* scans made before this version: already sent to Telegram count as sent to the sheet (not pushed); waiting ones go to both */
 q.forEach(e=>{if(recordUsesSheet(e)&&e.sh===undefined)e.sh=!!e.sent});
 let storageError=false;
@@ -10263,7 +10275,13 @@ function render(){
     st.textContent=w?w+' scan'+(w===1?'':'s')+' waiting to send. Retrying automatically.':'All scans sent successfully.';
     st.className=w?'warn':'ok';
   }
-  $('log').innerHTML=q.slice(-8).reverse().map(e=>'<li><span>'+(recordCfg(e).pts[e.tag]||e.tag)+'</span><span class="'+(allDone(e)?'s':'q')+'">'+e.t.slice(11)+(allDone(e)?' sent':' waiting')+'</span></li>').join('');
+  $('log').replaceChildren(...q.slice(-8).reverse().map(e=>{
+    const item=document.createElement('li'), label=document.createElement('span'), status=document.createElement('span');
+    label.textContent=recordCfg(e).pts[e.tag]||e.tag;
+    status.className=allDone(e)?'s':'q';
+    status.textContent=e.t.slice(11)+(allDone(e)?' sent':' waiting');
+    item.append(label,status);return item;
+  }));
 }
 /* Telegram loop (unchanged behaviour). Stops at its own first error only. */
 let busyT=false;
@@ -10272,7 +10290,7 @@ async function flushT(){
   try{for(const e of q){
     // Never send another record while a prior delivery confirmation is unsaved.
     if(storageError&&!save())break;
-    if(e.sent)continue;
+    if(e.sent||!recordUsesTelegram(e))continue;
     const origin=recordCfg(e);
     const r=await fetch('https://api.telegram.org/bot'+origin.token+'/sendMessage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:origin.chat,text:'QR|'+origin.site+'|'+origin.phone+'|'+e.tag+'|'+e.t+'|'+String(origin.pts[e.tag]||'').replace(/[|\r\n]/g,'/')})});
     let response=null;
@@ -10325,7 +10343,8 @@ const scannerSiteName=String(cfg.site).toLowerCase().replace(/[^a-z0-9]/g,'');
 const scannerPauseSite={
   checkpointtestsite:'checkpoint-test-site',
   checkpointtestersite:'checkpoint-test-site',
-  naturalhill2:'natural-hill-2'
+  naturalhill2:'natural-hill-2',
+  productionsetupcheck:'production-setup-check'
 }[scannerSiteName];
 const scannerPauseApplies=typeof scannerPauseSite==='string';
 const scannerPauseKey=scannerPauseSite+'-scanner-pause';
@@ -10421,3 +10440,4 @@ setInterval(flush,30000);render();flush();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 })();
 </script></body></html>
+

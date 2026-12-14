@@ -1,7 +1,7 @@
-// Shared production worker: retain index.html support and keep test caches separate.
-const CACHE='patrol-v8';
+// Test scanner worker, served under its own path.
+const CACHE='checkpoint-qr-guided-v2';
 const REQUIRED=['index-v2.html'];
-const OPTIONAL=['./','index.html','manifest.json','wallpaper.jpg','logo.png'];
+const OPTIONAL=['manifest.json','wallpaper.jpg','logo.png','icon-192.png','icon-512.png'];
 self.addEventListener('install',event=>{
   event.waitUntil((async()=>{
     const cache=await caches.open(CACHE);
@@ -13,8 +13,7 @@ self.addEventListener('install',event=>{
 self.addEventListener('activate',event=>{
   event.waitUntil((async()=>{
     const names=await caches.keys();
-    // Only remove older caches owned by the production patrol worker.
-    await Promise.all(names.filter(name=>/^patrol-v\d+$/.test(name)&&name!==CACHE).map(name=>caches.delete(name)));
+    await Promise.all(names.filter(name=>/^checkpoint-qr-guided-v\d+$/.test(name)&&name!==CACHE).map(name=>caches.delete(name)));
     await self.clients.claim();
   })());
 });
@@ -30,11 +29,12 @@ self.addEventListener('fetch',event=>{
         event.waitUntil(caches.open(CACHE).then(cache=>cache.put(req,copy)).catch(()=>{}));
         return response;
       }
-      return (await caches.match(req))||response;
+      return (await (await caches.open(CACHE)).match(req))||response;
     }catch(error){
-      const cached=await caches.match(req);
+      const cached=await (await caches.open(CACHE)).match(req);
       if(cached)return cached;
       throw error;
     }
   })());
 });
+
