@@ -10343,7 +10343,8 @@ const scannerSiteName=String(cfg.site).toLowerCase().replace(/[^a-z0-9]/g,'');
 const scannerPauseSite={
   checkpointtestsite:'checkpoint-test-site',
   checkpointtestersite:'checkpoint-test-site',
-  naturalhill2:'natural-hill-2'
+  naturalhill2:'natural-hill-2',
+  productionsetupcheck:'production-setup-check'
 }[scannerSiteName];
 const scannerPauseApplies=typeof scannerPauseSite==='string';
 const scannerPauseKey=scannerPauseSite+'-scanner-pause';
@@ -10439,3 +10440,4 @@ setInterval(flush,30000);render();flush();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 })();
 </script></body></html>
+

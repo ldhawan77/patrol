@@ -1,5 +1,5 @@
 // Test scanner worker, served under its own path.
-const CACHE='checkpoint-qr-guided-v1';
+const CACHE='checkpoint-qr-guided-v2';
 const REQUIRED=['index-v2.html'];
 const OPTIONAL=['manifest.json','wallpaper.jpg','logo.png','icon-192.png','icon-512.png'];
 self.addEventListener('install',event=>{
@@ -37,3 +37,4 @@ self.addEventListener('fetch',event=>{
     }
   })());
 });
+
