@@ -10262,9 +10262,26 @@ function save(){
   if(!store.set('q',next)){storageError=true;return false}
   storageError=false;q=next;return true;
 }
+/* Phone retirement state is additive to existing queue/configuration storage. */
+const phoneRetirementKey=c=>JSON.stringify([c.sheet||'',c.site,c.phone]);
+let phoneRetirements=store.get('phone-retirements',{});
+if(!phoneRetirements||typeof phoneRetirements!=='object'||Array.isArray(phoneRetirements))phoneRetirements={};
+function validRetirementCutoff(value){return typeof value==='string'&&/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(value);}
+function retirementFor(c){const value=phoneRetirements[phoneRetirementKey(c)];return validRetirementCutoff(value)?value:null;}
+function blockedByRetirement(e){if((recordUsesSheet(e)&&e.sh===true)||(!recordUsesSheet(e)&&e.sent===true))return false;const cutoff=retirementFor(recordCfg(e));return !!e.retiredBlocked||!!(cutoff&&e.t>=cutoff);}
+function rememberRetirement(origin,cutoff){
+ if(!validRetirementCutoff(cutoff))return;
+ const key=phoneRetirementKey(origin),previous=phoneRetirements[key];
+ // Retirement is terminal; a later response must never advance the original cutoff.
+ phoneRetirements[key]=validRetirementCutoff(previous)&&previous<cutoff?previous:cutoff;
+ store.set('phone-retirements',phoneRetirements);
+ for(const e of q)if(phoneRetirementKey(recordCfg(e))===key&&blockedByRetirement(e))e.retiredBlocked=true;
+ save();
+}
+function retirementReply(text,origin){const match=/^retired: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)$/.exec(text);if(!match)return false;rememberRetirement(origin,match[1]);return true;}
 let errT='',errS='',lastHb=store.get('hb',0);
 function render(){
-  const w=q.filter(e=>!allDone(e)).length,st=$('status'),errs=[errT,errS].filter(Boolean);
+  const w=q.filter(e=>!allDone(e)&&!blockedByRetirement(e)).length,blocked=q.filter(e=>!allDone(e)&&blockedByRetirement(e)).length,st=$('status'),errs=[errT,errS].filter(Boolean);
   if(storageError){
     st.textContent='Storage problem — scans may not be saved. Contact your supervisor.';
     st.className='warn';
@@ -10275,11 +10292,12 @@ function render(){
     st.textContent=w?w+' scan'+(w===1?'':'s')+' waiting to send. Retrying automatically.':'All scans sent successfully.';
     st.className=w?'warn':'ok';
   }
+  if(blocked&&!storageError){st.textContent=(w?w+' earlier scan(s) waiting to send. ':'')+blocked+' scan(s) blocked after phone retirement; retained on this phone.';st.className='warn';}
   $('log').replaceChildren(...q.slice(-8).reverse().map(e=>{
     const item=document.createElement('li'), label=document.createElement('span'), status=document.createElement('span');
     label.textContent=recordCfg(e).pts[e.tag]||e.tag;
     status.className=allDone(e)?'s':'q';
-    status.textContent=e.t.slice(11)+(allDone(e)?' sent':' waiting');
+    status.textContent=e.t.slice(11)+(blockedByRetirement(e)?' blocked (retired)':allDone(e)?' sent':' waiting');
     item.append(label,status);return item;
   }));
 }
@@ -10290,7 +10308,7 @@ async function flushT(){
   try{for(const e of q){
     // Never send another record while a prior delivery confirmation is unsaved.
     if(storageError&&!save())break;
-    if(e.sent||!recordUsesTelegram(e))continue;
+    if(e.sent||!recordUsesTelegram(e)||blockedByRetirement(e))continue;
     const origin=recordCfg(e);
     const r=await fetch('https://api.telegram.org/bot'+origin.token+'/sendMessage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:origin.chat,text:'QR|'+origin.site+'|'+origin.phone+'|'+e.tag+'|'+e.t+'|'+String(origin.pts[e.tag]||'').replace(/[|\r\n]/g,'/')})});
     let response=null;
@@ -10313,9 +10331,10 @@ async function postSheet(f,dest=cfg){
 }
 const okReply=t=>t==='ok'||t==='ok: duplicate ignored';
 async function heartbeat(){
-  if(!navigator.onLine||document.visibilityState!=='visible')return;
+  if(!navigator.onLine||document.visibilityState!=='visible'||retirementFor(cfg))return;
   const now=Date.now();if(now-lastHb<HB)return;
   const t=await postSheet({type:'heartbeat',tag:'',phonetime:ts(new Date()),point:''});
+  if(retirementReply(t,cfg)){scannerPaused=true;applyScannerPause();return;}
   if(okReply(t)){lastHb=now;store.set('hb',now);errS=''}else errS='Sheet: '+t.slice(0,60);
 }
 let busyS=false;
@@ -10325,9 +10344,10 @@ async function flushS(){
     for(const e of q){
       // Recover any unsaved acknowledgement before contacting the next destination.
       if(storageError&&!save()){failed=true;break}
-      if(!recordUsesSheet(e)||e.sh!==false)continue;
+      if(!recordUsesSheet(e)||e.sh!==false||blockedByRetirement(e))continue;
       const origin=recordCfg(e);
       const t=await postSheet({type:'scan',tag:e.tag,phonetime:e.t,point:String(origin.pts[e.tag]||'').replace(/[|\r\n]/g,'/'),scanid:e.id||''},origin);
+      if(retirementReply(t,origin)){if(retirementFor(cfg)){scannerPaused=true;applyScannerPause();}render();continue;}
       if(okReply(t)){
         e.sh=true;errS='';
         if(!save()){failed=true;render();break}
@@ -10336,7 +10356,8 @@ async function flushS(){
   }catch(err){errS='Sheet: Network: '+(err&&err.name==='AbortError'?'timed out':(err&&err.message||err))}
   busyS=false;render();
 }
-function flush(){flushT();flushS()}
+let flushingRetirement=null;
+function flush(){if(flushingRetirement)return flushingRetirement;flushingRetirement=(async()=>{await refreshScannerPause();await Promise.all([flushT(),flushS()]);})().finally(()=>{flushingRetirement=null;});return flushingRetirement;}
 let actx;function beep(f,d){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();const o=actx.createOscillator();o.frequency.value=f;o.connect(actx.destination);o.start();setTimeout(()=>o.stop(),d)}catch(e){}}
 function show(t,c){const m=$('msg');m.textContent=t;m.className=c||''}
 const scannerSiteName=String(cfg.site).toLowerCase().replace(/[^a-z0-9]/g,'');
@@ -10349,14 +10370,15 @@ const scannerPauseSite=cfg.statusSite||{
 const scannerPauseApplies=typeof scannerPauseSite==='string';
 const scannerPauseKey=scannerPauseSite+'-scanner-pause';
 const scannerPauseUrl=cfg.statusUrl||'https://script.google.com/macros/s/AKfycbwazow6AgTPxqzPMb6fFPaODhjJ2BulqFYb302OQywjDPkRx_XKgZt3ddIivKnfFXWT/exec';
-let scannerPaused=scannerPauseApplies&&store.get(scannerPauseKey,false)===true;
+let scannerPaused=(scannerPauseApplies&&store.get(scannerPauseKey,false)===true)||!!retirementFor(cfg);
 let scannerStatusRequest=null;
 function applyScannerPause(){
-  if(!scannerPauseApplies)return;
+  if(!scannerPauseApplies&&!retirementFor(cfg))return;
   if(scannerPaused&&stream)stop();
   $('start').disabled=scannerPaused;
   const message=$('scanner-pause');
   message.hidden=!scannerPaused;
+  if(retirementFor(cfg))message.textContent='Phone retired. New scans disabled. Earlier queued scans can still upload.';
   if(scannerPaused)show('');
 }
 async function refreshScannerPause(){
@@ -10369,11 +10391,13 @@ async function refreshScannerPause(){
       const url=new URL(scannerPauseUrl);
       url.searchParams.set('action','testScannerStatus');
       url.searchParams.set('site',scannerPauseSite);
+      url.searchParams.set('phone',cfg.phone);
       const response=await fetch(url,{cache:'no-store',signal:controller.signal});
       if(!response.ok)return;
       const status=await response.json();
       if(!status||status.site!==scannerPauseSite||typeof status.paused!=='boolean')return;
-      scannerPaused=status.paused;
+      if(status.phone===cfg.phone&&status.retired===true&&validRetirementCutoff(status.retiredFromLocal))rememberRetirement(cfg,status.retiredFromLocal);
+      scannerPaused=status.paused||!!retirementFor(cfg);
       store.set(scannerPauseKey,scannerPaused);
       applyScannerPause();
     } catch(error) {
@@ -10428,7 +10452,7 @@ function loop(){
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){flush();if(stream){const t=stream.getTracks()[0];if(!t||t.readyState!=='live'){stop();start()}else keepAwake()}}});
 $('start').onclick=()=>{stream?stop('Scanner stopped'):start()};$('send').onclick=flush;
-window.addEventListener('online',()=>{refreshScannerPause();flush();});
+window.addEventListener('online',()=>{flush();});
 window.addEventListener('offline',render);
 if(scannerPauseApplies){
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshScannerPause();});
