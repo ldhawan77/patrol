@@ -10183,14 +10183,52 @@ if(!cfg){$('setup').hidden=false;return}
 $('app').hidden=false;$('site').textContent=cfg.site;
 function save(){q=q.filter((e,i)=>!e.sent||i>=q.length-40);store.set('q',q)}
 function render(){
-  const w=q.filter(e=>!e.sent).length,st=$('status');
+  const w=q.filter(e=>!e.sent&&!retirementBlocked(e)).length,blocked=q.filter(retirementBlocked).length,st=$('status');
   st.textContent=(navigator.onLine?'':'Offline - ')+(w?w+' waiting to send':'All sent')+(w&&lastErr?' | '+lastErr+' | '+cfg.phone+' chat '+cfg.chat:'');st.className=w?'warn':'ok';
-  $('log').innerHTML=q.slice(-8).reverse().map(e=>'<li><span>'+(cfg.pts[e.tag]||e.tag)+'</span><span class="'+(e.sent?'s':'q')+'">'+e.t.slice(11)+(e.sent?' sent':' waiting')+'</span></li>').join('');
+  if(blocked){st.textContent=(w?w+' earlier scan(s) waiting to send. ':'')+blocked+' scan(s) blocked after phone retirement; retained on this phone.';st.className='warn';}
+  $('log').innerHTML=q.slice(-8).reverse().map(e=>'<li><span>'+(cfg.pts[e.tag]||e.tag)+'</span><span class="'+(e.sent?'s':'q')+'">'+e.t.slice(11)+(retirementBlocked(e)?' blocked (retired)':e.sent?' sent':' waiting')+'</span></li>').join('');
+}
+/* Preserve this legacy page's Telegram-only delivery and original cfg/q storage. */
+const retirementIdentity=c=>JSON.stringify([c.sheet||'',c.site,c.phone]);
+let retirementStates=store.get('phone-retirements',{});
+if(!retirementStates||typeof retirementStates!=='object'||Array.isArray(retirementStates))retirementStates={};
+const retirementCutoff=c=>{const value=retirementStates[retirementIdentity(c)];return typeof value==='string'&&/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(value)?value:null;};
+const retirementBlocked=e=>!e.sent&&(e.retiredBlocked===true||!!(retirementCutoff(e.origin||cfg)&&e.t>=retirementCutoff(e.origin||cfg)));
+let phoneRetired=!!retirementCutoff(cfg),retirementRequest=null;
+const retirementMessage=document.createElement('p');
+retirementMessage.id='phone-retired';retirementMessage.className='bad';retirementMessage.hidden=true;
+retirementMessage.textContent='Phone retired. New scans disabled. Earlier queued scans can still send.';
+$('app').prepend(retirementMessage);
+function applyLegacyRetirement(){
+ phoneRetired=!!retirementCutoff(cfg);retirementMessage.hidden=!phoneRetired;
+ $('start').disabled=phoneRetired;if(phoneRetired&&stream)stop();
+}
+function rememberLegacyRetirement(cutoff){
+ if(typeof cutoff!=='string'||!/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(cutoff))return;
+ const key=retirementIdentity(cfg),old=retirementCutoff(cfg);retirementStates[key]=old&&old<cutoff?old:cutoff;
+ store.set('phone-retirements',retirementStates);
+ for(const e of q)if(retirementBlocked(e))e.retiredBlocked=true;
+ save();applyLegacyRetirement();render();
+}
+async function refreshLegacyRetirement(){
+ if(!navigator.onLine)return;if(retirementRequest)return retirementRequest;
+ const normalized=String(cfg.site).toLowerCase().replace(/[^a-z0-9]/g,'');
+ const site=cfg.statusSite||{checkpointtestsite:'checkpoint-test-site',checkpointtestersite:'checkpoint-test-site',naturalhill2:'natural-hill-2',productionsetupcheck:'production-setup-check'}[normalized];
+ if(!site)return;
+ retirementRequest=(async()=>{
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),8000);
+  try{const url=new URL(cfg.statusUrl||'https://script.google.com/macros/s/AKfycbwazow6AgTPxqzPMb6fFPaODhjJ2BulqFYb302OQywjDPkRx_XKgZt3ddIivKnfFXWT/exec');url.searchParams.set('action','testScannerStatus');url.searchParams.set('site',site);url.searchParams.set('phone',cfg.phone);
+   const reply=await fetch(url,{cache:'no-store',signal:controller.signal});if(!reply.ok)return;const value=await reply.json();
+   if(value?.site===site&&value.phone===cfg.phone&&value.retired===true)rememberLegacyRetirement(value.retiredFromLocal);
+  }catch(error){/* Keep prior confirmed retirement state and preserve independent backup behavior. */}
+  finally{clearTimeout(timeout);}
+ })();
+ try{await retirementRequest;}finally{retirementRequest=null;}
 }
 let busy=false,lastErr='';
 async function flush(){
   if(busy)return;busy=true;
-  try{for(const e of q){if(e.sent)continue;
+  try{await refreshLegacyRetirement();for(const e of q){if(e.sent||retirementBlocked(e))continue;
     const r=await fetch('https://api.telegram.org/bot'+cfg.token+'/sendMessage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:cfg.chat,text:'QR|'+cfg.site+'|'+cfg.phone+'|'+e.tag+'|'+e.t+'|'+String(cfg.pts[e.tag]||'').replace(/[|\r\n]/g,'/')})});
     if(r.ok){e.sent=true;lastErr='';save();render();await sleep(1100)}else{let d='';try{d=(await r.json()).description||''}catch(x){}lastErr=r.status+' '+d;break}}
   }catch(err){lastErr='Network: '+(err&&err.message||err)}
@@ -10200,6 +10238,7 @@ let actx;function beep(f,d){try{actx=actx||new (window.AudioContext||window.webk
 function show(t,c){const m=$('msg');m.textContent=t;m.className=c||''}
 let last={};
 function onCode(raw){
+  if(phoneRetired)return;
   const tag=raw.trim().toUpperCase(),now=Date.now();lastAct=now;
   if(last[tag]&&now-last[tag]<8000)return;last[tag]=now;
   if(!cfg.pts[tag]){beep(200,400);navigator.vibrate&&navigator.vibrate([100,80,100]);show('Not a point for this site','bad');return}
@@ -10209,9 +10248,10 @@ function onCode(raw){
 let stream=null,timer=null,wl=null,lastAct=0;const IDLE=180000;
 function keepAwake(){try{navigator.wakeLock&&navigator.wakeLock.request('screen').then(l=>{wl=l}).catch(()=>{})}catch(e){}}
 async function start(){
-  if(stream)return;
-  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
-    const v=$('v');v.srcObject=stream;await v.play();lastAct=Date.now();
+  if(stream||phoneRetired)return;
+  try{const camera=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
+    if(phoneRetired){camera.getTracks().forEach(track=>track.stop());return;}stream=camera;
+    const v=$('v');v.srcObject=stream;await v.play();if(phoneRetired){stop();return;}lastAct=Date.now();
     $('start').textContent='Stop scanning';$('start').className='sec';keepAwake();loop();
   }catch(e){stream=null;show('Camera not available. Allow camera access.','bad')}
 }
@@ -10232,6 +10272,9 @@ function loop(){
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&stream){const t=stream.getTracks()[0];if(!t||t.readyState!=='live'){stop();start()}else keepAwake()}});
 $('start').onclick=()=>{stream?stop('Scanner stopped'):start()};$('send').onclick=flush;
 window.addEventListener('online',flush);window.addEventListener('offline',render);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshLegacyRetirement();});
+setInterval(()=>{if(!document.hidden)refreshLegacyRetirement();},15000);
+applyLegacyRetirement();
 setInterval(flush,30000);render();flush();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 })();
