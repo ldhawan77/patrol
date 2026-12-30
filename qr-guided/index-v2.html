@@ -70,6 +70,7 @@ li>span+span{font-size:13px}
 <button id="start">Start scanning</button><p id="scanner-pause" role="status" hidden>Contact Support</p>
 <div class="card"><div class="label">Patrol records</div><ul id="log"></ul></div>
 <button class="sec" id="send">Send pending records</button>
+<details id="delivery-details" class="card" hidden><summary>Delivery details</summary><p id="delivery-message" role="status"></p></details>
 </div>
 </main>
 <canvas id="c" hidden></canvas>
@@ -10280,6 +10281,22 @@ function rememberRetirement(origin,cutoff){
 }
 function retirementReply(text,origin){const match=/^retired: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)$/.exec(text);if(!match)return false;rememberRetirement(origin,match[1]);return true;}
 let errT='',errS='',lastHb=store.get('hb',0);
+function scannerDeliveryMessage(error){
+ const text=String(error);
+ if(/wrong secret/i.test(text))return 'Google Sheets rejected the writer secret. Ask HQ to check this phone’s saved connection.';
+ if(/invalid destination/i.test(text))return 'The writer did not recognise this property connection. Ask HQ to check its saved setup.';
+ if(/unknown checkpoint/i.test(text))return 'The writer did not recognise this checkpoint. Ask HQ to check the property mapping.';
+ if(/invalid request|invalid scan ID/i.test(text))return 'The writer rejected the record format. Records remain queued; ask HQ to check the scanner connection.';
+ if(/writer unavailable/i.test(text))return 'The writer is temporarily unavailable. Records remain queued and will retry.';
+ if(/Scans not found/i.test(text))return 'The destination Scans tab was not found. Ask HQ to check the writer.';
+ if(/timed out/i.test(text))return 'The upload timed out. Records remain queued and will retry.';
+ if(/Network:/i.test(text))return (text.startsWith('Telegram:')?'Backup delivery':'Google Sheets upload')+' could not reach its destination. Check the internet connection; records remain queued.';
+ if(/<!doctype|<html|<head/i.test(text))return 'The writer returned a web page instead of an upload confirmation. Ask HQ to check deployment access.';
+ const backup=/^Telegram:\s*(\d{3})\b/.exec(text);
+ if(backup)return 'Backup delivery returned error '+backup[1]+'. Ask HQ to check the backup connection.';
+ // Never display arbitrary server bodies: they can contain credentials or sign-in pages.
+ return 'The destination did not confirm this upload. Records remain queued; ask HQ to check the connection.';
+}
 function render(){
   const w=q.filter(e=>!allDone(e)&&!blockedByRetirement(e)).length,blocked=q.filter(e=>!allDone(e)&&blockedByRetirement(e)).length,st=$('status'),errs=[errT,errS].filter(Boolean);
   if(storageError){
@@ -10293,6 +10310,9 @@ function render(){
     st.className=w?'warn':'ok';
   }
   if(blocked&&!storageError){st.textContent=(w?w+' earlier scan(s) waiting to send. ':'')+blocked+' scan(s) blocked after phone retirement; retained on this phone.';st.className='warn';}
+  const detail=$('delivery-details');
+  detail.hidden=!(w||blocked||storageError||errs.length);
+  $('delivery-message').textContent=cfg.phone+' · '+(storageError?'Records could not be saved on this phone. Contact your supervisor.':!navigator.onLine?'Offline. Saved records will retry when connected.':errs.length?errs.map(scannerDeliveryMessage).join(' '):blocked?'Some records are retained because this phone was retired.':'Waiting for an upload confirmation. Keep this page open; retrying automatically.');
   $('log').replaceChildren(...q.slice(-8).reverse().map(e=>{
     const item=document.createElement('li'), label=document.createElement('span'), status=document.createElement('span');
     label.textContent=recordCfg(e).pts[e.tag]||e.tag;
