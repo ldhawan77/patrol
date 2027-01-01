@@ -1,5 +1,5 @@
 // Test scanner worker, served under its own path.
-const CACHE='checkpoint-onboarding-v1-management-20261230';
+const CACHE='checkpoint-onboarding-v1-management-20261230-phone-name-20261231-config-20270101';
 const REQUIRED=['index-v2.html'];
 const OPTIONAL=['manifest.json','wallpaper.jpg','logo.png','icon-192.png','icon-512.png'];
 self.addEventListener('install',event=>{
