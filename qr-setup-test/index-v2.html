@@ -10291,6 +10291,7 @@ function scannerDeliveryMessage(error){
  return 'The destination did not confirm this upload. Records remain queued; ask HQ to check the connection.';
 }
 function render(){
+  $('site').textContent=cfg.site+' · '+cfg.phone;
   const w=q.filter(e=>!allDone(e)&&!blockedByRetirement(e)).length,blocked=q.filter(e=>!allDone(e)&&blockedByRetirement(e)).length,st=$('status'),errs=[errT,errS].filter(Boolean);
   if(storageError){
     st.textContent='Storage problem — scans may not be saved. Contact your supervisor.';
@@ -10343,6 +10344,40 @@ async function postSheet(f,dest=cfg){
   finally{clearTimeout(tm)}
 }
 const okReply=t=>t==='ok'||t==='ok: duplicate ignored';
+
+let checkpointConfigRequest=null,lastCheckpointConfigFetch=0;
+async function refreshCheckpointConfiguration(){
+ if(!navigator.onLine||retirementFor(cfg)||Date.now()-lastCheckpointConfigFetch<60000)return;
+ if(checkpointConfigRequest)return checkpointConfigRequest;
+ const siteId=cfg.statusSite||(typeof scannerPauseSite==='string'?scannerPauseSite:'');
+ const endpoint=cfg.statusUrl||(typeof scannerPauseUrl==='string'?scannerPauseUrl:'');
+ if(!siteId||!endpoint||!cfg.secret||!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(endpoint))return;
+ lastCheckpointConfigFetch=Date.now();
+ checkpointConfigRequest=(async()=>{
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+  try{
+   const response=await fetch(endpoint,{method:'POST',body:new URLSearchParams({action:'scannerConfiguration',site:siteId,phone:cfg.phone,secret:cfg.secret}),signal:controller.signal});
+   if(!response.ok)return;const data=await response.json();
+   if(data?.ok!==true||data.site!==siteId||data.phone!==cfg.phone)return;
+   if(data.retired===true){if(validRetirementCutoff(data.retiredFromLocal))rememberRetirement(cfg,data.retiredFromLocal);scannerPaused=true;applyScannerPause();return;}
+   const current=data.configuration,points=current?.pts;
+   if(data.name!==cfg.site||!Number.isSafeInteger(current?.revision)||current.revision<0||!points||typeof points!=='object'||Array.isArray(points)||!Object.keys(points).length||Object.keys(points).length>50||!Number.isInteger(current.offsetMinutes)||current.offsetMinutes< -720||current.offsetMinutes>840)return;
+   for(const [tag,label] of Object.entries(points))if(!/^[A-Z0-9_-]{1,100}$/.test(tag)||['__PROTO__','CONSTRUCTOR','PROTOTYPE'].includes(tag)||typeof label!=='string'||!label.trim()||label.length>100)return;
+   if(current.revision<(cfg.configurationRevision||0))return;
+   lastCheckpointConfigFetch=Date.now();
+   if(current.revision===cfg.configurationRevision&&JSON.stringify(points)===JSON.stringify(cfg.pts)&&current.offsetMinutes===cfg.captureOffsetMinutes)return;
+   // Freeze original routing before replacing the map. Never discard a pending record.
+   for(const record of q)if(!record.origin)record.origin=identity(cfg);
+   if(!store.set('q',q)){storageError=true;return;}
+   const next={...cfg,pts:{...points},configurationRevision:current.revision,captureOffsetMinutes:current.offsetMinutes};
+   if(!store.set('cfg',next)){storageError=true;return;}
+   Object.assign(cfg,next);lastHb=0;store.set('hb',0);
+  }catch(error){/* Keep last saved configuration and all original queue destinations. */}
+  finally{clearTimeout(timer);}
+ })();
+ try{await checkpointConfigRequest;}finally{checkpointConfigRequest=null;}
+}
+
 async function heartbeat(){
   if(!navigator.onLine||document.visibilityState!=='visible'||retirementFor(cfg))return;
   const now=Date.now();if(now-lastHb<HB)return;
@@ -10370,7 +10405,7 @@ async function flushS(){
   busyS=false;render();
 }
 let flushingRetirement=null;
-function flush(){if(flushingRetirement)return flushingRetirement;flushingRetirement=(async()=>{await refreshScannerPause();await Promise.all([flushT(),flushS()]);})().finally(()=>{flushingRetirement=null;});return flushingRetirement;}
+function flush(){if(flushingRetirement)return flushingRetirement;flushingRetirement=(async()=>{await refreshScannerPause();await refreshCheckpointConfiguration();await Promise.all([flushT(),flushS()]);})().finally(()=>{flushingRetirement=null;});return flushingRetirement;}
 let actx;function beep(f,d){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();const o=actx.createOscillator();o.frequency.value=f;o.connect(actx.destination);o.start();setTimeout(()=>o.stop(),d)}catch(e){}}
 function show(t,c){const m=$('msg');m.textContent=t;m.className=c||''}
 const scannerSiteName=String(cfg.site).toLowerCase().replace(/[^a-z0-9]/g,'');
